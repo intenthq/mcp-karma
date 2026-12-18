@@ -1956,3 +1956,120 @@ class TestLabelFilterWithTruncation:
         kept = result["grids"][0]["alertGroups"][0]
         assert kept["alerts"] == []
         assert kept["totalAlerts"] == 5
+
+
+class TestHeldBackAlertsAreReportedByEveryTool:
+    """Every tool must say when Karma held alerts back (group_limit), not only
+    list_active_alerts, so a filtered count never looks lower than it is."""
+
+    LABEL = {"label_name": "team", "label_value": "platform"}
+
+    @staticmethod
+    async def _call(tool, data, **kwargs):
+        patcher, mock_client = _mock_karma(data)
+        with patcher as mock_client_class:
+            mock_client_class.return_value.__aenter__.return_value = mock_client
+            return await tool(**kwargs)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "tool, kwargs",
+        [
+            (list_alerts, {}),
+            (get_alerts_summary, {}),
+            (list_suppressed_alerts, {}),
+            (get_alert_details, {"alert_name": "DiskFull"}),
+            (get_alert_details_multi_cluster, {"alert_name": "DiskFull"}),
+            (get_alerts_by_state, {"state": "all"}),
+            (get_alerts_by_state, {"state": "suppressed"}),
+        ],
+    )
+    async def test_filtered_result_reports_held_back_alerts(
+        self, env_setup, truncated_data, tool, kwargs
+    ):
+        result = await self._call(tool, truncated_data, **kwargs, **self.LABEL)
+
+        # DiskFull's group matches: 3 held back; Mixed/Hidden cannot be checked
+        assert "were not fetched because groups exceeded group_limit=" in result
+        assert "could not be checked against team=platform" in result
+        assert "Mixed: 3 not fetched" in result
+        assert "Hidden: 2 not fetched" in result
+        assert "DiskFull: 3 not fetched" in result
+        # the other team's held-back alerts cannot match and are not reported
+        assert "QueueLag: " not in result
+
+    @pytest.mark.asyncio
+    async def test_list_alerts_by_label_reports_held_back_alerts(
+        self, env_setup, truncated_data
+    ):
+        result = await self._call(
+            list_alerts_by_label_tool, truncated_data, **self.LABEL
+        )
+
+        assert "Found 2 alerts" in result
+        assert "DiskFull: 3 not fetched" in result
+        assert "Mixed: 3 not fetched" in result
+
+    @pytest.mark.asyncio
+    async def test_list_alerts_by_label_reports_held_back_alerts_in_cluster(
+        self, env_setup, truncated_data
+    ):
+        # The cluster filter resets totalAlerts; held-back alerts must survive it
+        result = await self._call(
+            list_alerts_by_label_tool,
+            truncated_data,
+            cluster_filter="c1",
+            **self.LABEL,
+        )
+
+        assert "Found 2 alerts" in result
+        assert "DiskFull: 3 not fetched" in result
+        assert "Mixed: 3 not fetched" in result
+        assert "Hidden: 2 not fetched" in result
+
+    @pytest.mark.asyncio
+    async def test_list_alerts_by_label_does_not_claim_none_when_all_held_back(
+        self, env_setup
+    ):
+        data = {
+            "grids": [
+                {
+                    "alertGroups": [
+                        _truncated_group("Empty", "platform", 5, []),
+                    ]
+                }
+            ]
+        }
+
+        result = await self._call(list_alerts_by_label_tool, data, **self.LABEL)
+
+        assert result.startswith("No alerts found for team=platform")
+        assert "5 alerts (any state) were not fetched" in result
+        assert "Empty: 5 not fetched" in result
+
+    @pytest.mark.asyncio
+    async def test_unfiltered_tools_report_group_limit_truncation(
+        self, env_setup, truncated_data
+    ):
+        result = await self._call(list_alerts, truncated_data)
+
+        assert "were not fetched because groups exceeded group_limit=" in result
+        assert "could not be checked" not in result
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "tool, kwargs",
+        [
+            (list_alerts, {}),
+            (get_alerts_summary, {}),
+            (list_suppressed_alerts, {}),
+            (get_alert_details, {"alert_name": "DiskFull"}),
+            (get_alert_details_multi_cluster, {"alert_name": "DiskFull"}),
+        ],
+    )
+    async def test_nothing_held_back_means_no_note(
+        self, env_setup, sample_karma_data, tool, kwargs
+    ):
+        result = await self._call(tool, sample_karma_data, **kwargs)
+
+        assert "not fetched" not in result
