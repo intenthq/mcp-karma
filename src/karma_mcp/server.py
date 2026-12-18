@@ -411,6 +411,65 @@ def apply_label_filter(alerts_data, label_name: str, label_value: str):
     return filter_alerts_by_label(alerts_data, label_name, label_value)
 
 
+def not_fetched_by_alertname(alerts_data) -> dict[str, int]:
+    """Count alerts Karma held back per alertname because of group_limit.
+
+    Karma cuts each group to ``group_limit`` alerts and reports the full size
+    in ``totalAlerts``, so the difference is what was not fetched.
+    """
+    not_fetched: dict[str, int] = {}
+    for grid in alerts_data.get("grids", []):
+        for group in grid.get("alertGroups", []):
+            fetched = group.get("alerts", [])
+            hidden = group.get("totalAlerts", len(fetched)) - len(fetched)
+            if hidden > 0:
+                name = labels_list_to_dict(group.get("labels", [])).get(
+                    "alertname", "unknown"
+                )
+                not_fetched[name] = not_fetched.get(name, 0) + hidden
+    return not_fetched
+
+
+def held_back_note(
+    alerts_data,
+    group_limit: int,
+    label_name: str = "",
+    label_value: str = "",
+    skip_names=(),
+) -> str:
+    """Return a warning about alerts that were not fetched, or an empty string.
+
+    Covers alerts held back by ``group_limit`` and, under a label filter, the
+    held-back alerts that could not be checked against the label
+    (``labelFilterUnchecked``). Names in ``skip_names`` are left out of the
+    per-alertname list because the caller reports them inline. The text starts
+    with a newline so it can be appended to a result.
+    """
+    note = ""
+    not_fetched = not_fetched_by_alertname(alerts_data)
+    if not_fetched:
+        note = (
+            f"\n⚠️ {sum(not_fetched.values())} alerts (any state) were not "
+            f"fetched because groups exceeded group_limit={group_limit}; "
+            "raise group_limit to see them."
+        )
+        for name in sorted(set(not_fetched) - set(skip_names)):
+            note += f"\n   • {name}: {not_fetched[name]} not fetched"
+
+    unchecked = alerts_data.get("labelFilterUnchecked", {})
+    if unchecked:
+        note += (
+            f"\n⚠️ {sum(unchecked.values())} alerts (any state) were not fetched "
+            f"because groups exceeded group_limit={group_limit}, and "
+            f"their labels could not be checked against "
+            f"{label_name}={label_value}; raise group_limit to see "
+            "whether they match."
+        )
+        for name in sorted(unchecked):
+            note += f"\n   • {name}: {unchecked[name]} not fetched"
+    return note
+
+
 def silence_matches_label(silence: dict, label_name: str, label_value: str) -> bool:
     """True if the silence would apply to alerts carrying label_name=label_value.
 
@@ -545,11 +604,13 @@ async def list_alerts(
                     f"  ... and {len(alerts) - display_limit} more {name} alerts\n\n"
                 )
 
+    note = held_back_note(data, group_limit, label_name, label_value)
+
     if total_alerts == 0:
-        return "No active alerts"
+        return "No active alerts" + note
 
     alert_text = f"Found {total_alerts} alerts:\n\n" + alert_text
-    return alert_text
+    return alert_text + note
 
 
 @mcp.tool()
@@ -598,7 +659,7 @@ async def get_alerts_summary(
         for alertname, count in top_alerts:
             summary += f"  • {alertname}: {count}\n"
 
-    return summary
+    return summary + held_back_note(data, group_limit, label_name, label_value)
 
 
 @mcp.tool()
@@ -725,10 +786,13 @@ async def list_alerts_by_label(
     if error:
         return error
 
-    if cluster_filter:
-        data = filter_alerts_by_cluster(data, cluster_filter)
-
     filtered_data = filter_alerts_by_label(data, label_name, label_value)
+    # Taken before the cluster filter, which resets totalAlerts to the fetched
+    # count: the cluster of a held-back alert is unknown, so it stays reported
+    note = held_back_note(filtered_data, group_limit, label_name, label_value)
+
+    if cluster_filter:
+        filtered_data = filter_alerts_by_cluster(filtered_data, cluster_filter)
 
     total_alerts = 0
     grids = filtered_data.get("grids", [])
@@ -739,7 +803,7 @@ async def list_alerts_by_label(
     scope = f" in cluster '{cluster_filter}'" if cluster_filter else ""
 
     if total_alerts == 0:
-        return f"No alerts found for {label_name}={label_value}{scope}"
+        return f"No alerts found for {label_name}={label_value}{scope}" + note
 
     result = f"🏷️  Alerts where {label_name}='{label_value}'{scope}\n"
     result += "=" * 50 + "\n\n"
@@ -764,7 +828,7 @@ async def list_alerts_by_label(
                 result += "\n"
                 counter += 1
 
-    return result
+    return result + note
 
 
 @mcp.tool()
@@ -805,8 +869,10 @@ async def get_alert_details(
                 for alert in group.get("alerts", []):
                     matching_alerts.append({"alert": alert, "group": group})
 
+    note = held_back_note(data, group_limit, label_name, label_value)
+
     if not matching_alerts:
-        return f"No alert found with name: {alert_name}"
+        return f"No alert found with name: {alert_name}" + note
 
     # Format alert details
     details = f"🔍 Found {len(matching_alerts)} instance(s) of {alert_name}:\n\n"
@@ -841,7 +907,7 @@ async def get_alert_details(
 
         details += "\n"
 
-    return details
+    return details + note
 
 
 @mcp.tool()
@@ -875,15 +941,12 @@ async def list_active_alerts(
 
                 active_alerts = []
                 # Alerts Karma held back per alertname because of group_limit
-                not_fetched: dict[str, int] = {}
+                not_fetched = not_fetched_by_alertname(data)
                 grids = data.get("grids", [])
 
                 for grid in grids:
                     for group in grid.get("alertGroups", []):
                         group_alerts = group.get("alerts", [])
-                        hidden = group.get("totalAlerts", len(group_alerts)) - len(
-                            group_alerts
-                        )
 
                         for alert in group_alerts:
                             # Only include active alerts (not suppressed)
@@ -910,40 +973,16 @@ async def list_active_alerts(
                                 }
                             )
 
-                        if hidden > 0:
-                            name = labels_list_to_dict(group.get("labels", [])).get(
-                                "alertname", "unknown"
-                            )
-                            not_fetched[name] = not_fetched.get(name, 0) + hidden
-
                 # Reported independently of the active list: held-back alerts may
                 # be in any state, including names with no active alert fetched
-                omitted_note = ""
-                if not_fetched:
-                    active_names = {alert["name"] for alert in active_alerts}
-                    omitted_note = (
-                        f"\n⚠️ {sum(not_fetched.values())} alerts (any state) were not "
-                        f"fetched because groups exceeded group_limit={group_limit}; "
-                        "raise group_limit to see them."
-                    )
-                    for name in sorted(set(not_fetched) - active_names):
-                        omitted_note += (
-                            f"\n   • {name}: {not_fetched[name]} not fetched"
-                        )
-
-                # With a label filter, alerts held back inside groups that did not
-                # match on the group's own labels cannot be checked against it
-                unchecked = data.get("labelFilterUnchecked", {})
-                if unchecked:
-                    omitted_note += (
-                        f"\n⚠️ {sum(unchecked.values())} alerts (any state) were not fetched "
-                        f"because groups exceeded group_limit={group_limit}, and "
-                        f"their labels could not be checked against "
-                        f"{label_name}={label_value}; raise group_limit to see "
-                        "whether they match."
-                    )
-                    for name in sorted(unchecked):
-                        omitted_note += f"\n   • {name}: {unchecked[name]} not fetched"
+                active_names = {alert["name"] for alert in active_alerts}
+                omitted_note = held_back_note(
+                    data,
+                    group_limit,
+                    label_name,
+                    label_value,
+                    skip_names=active_names,
+                )
 
                 if not active_alerts:
                     return "No active alerts found." + omitted_note
@@ -1053,8 +1092,10 @@ async def list_suppressed_alerts(
                                     }
                                 )
 
+                note = held_back_note(data, group_limit, label_name, label_value)
+
                 if not suppressed_alerts:
-                    return "No suppressed alerts found."
+                    return "No suppressed alerts found." + note
 
                 # Format output
                 result = "Suppressed Alerts\n"
@@ -1082,7 +1123,7 @@ async def list_suppressed_alerts(
                     result += "\n"
 
                 result += f"Total Suppressed Alerts: {len(suppressed_alerts)}"
-                return result
+                return result + note
             else:
                 return f"Error fetching alerts: code {response.status_code}"
 
@@ -1254,13 +1295,18 @@ async def get_alert_details_multi_cluster(
                                     )
                                     break  # Found in this cluster
 
+                note = held_back_note(data, group_limit, label_name, label_value)
+
                 if not matching_alerts:
                     filter_text = (
                         f" in cluster '{cluster_filter}'"
                         if cluster_filter
                         else " across all clusters"
                     )
-                    return f"No instances of alert '{alert_name}' found{filter_text}"
+                    return (
+                        f"No instances of alert '{alert_name}' found{filter_text}"
+                        + note
+                    )
 
                 # Format output
                 filter_text = (
@@ -1361,7 +1407,7 @@ async def get_alert_details_multi_cluster(
                 result += f"({active_count} active, {suppressed_count} suppressed) "
                 result += f"across {len(cluster_stats)} cluster{'s' if len(cluster_stats) != 1 else ''}"
 
-                return result
+                return result + note
             else:
                 return f"Error fetching alerts: code {response.status_code}"
 
