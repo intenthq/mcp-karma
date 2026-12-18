@@ -122,6 +122,28 @@ Add to your MCP client configuration:
 }
 ```
 
+#### Without a checkout (uvx, pinned)
+Run a specific release straight from Git. The commit pin only freezes this
+project's own code, so also pass `--exclude-newer`: it freezes the whole
+dependency tree, build dependencies included, to what PyPI had on that date
+(`uvx` does not use `uv.lock`). Bump the date together with the commit or tag.
+
+```json
+{
+  "mcpServers": {
+    "karma": {
+      "command": "uvx",
+      "args": [
+        "--exclude-newer", "2026-12-01T00:00:00Z",
+        "--from", "git+https://github.com/intenthq/mcp-karma.git@<tag-or-full-sha>",
+        "python", "-m", "karma_mcp.server"
+      ],
+      "env": { "KARMA_URL": "http://your-karma-instance:8080" }
+    }
+  }
+}
+```
+
 #### Remote HTTP Server (Alternative)
 If you have deployed the HTTP server version, use Streamable HTTP transport:
 

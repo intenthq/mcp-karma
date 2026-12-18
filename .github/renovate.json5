@@ -20,5 +20,16 @@
       labels: ["github_actions", "dependencies", "chore"],
       minimumReleaseAge: "7 days",
     },
+    {
+      // Docker base images (including the pinned uv image): same release-age hold.
+      matchManagers: ["dockerfile"],
+      minimumReleaseAge: "7 days",
+    },
+    {
+      // Python dependencies (pyproject.toml + uv.lock): same release-age hold.
+      matchManagers: ["pep621"],
+      commitMessagePrefix: "chore(deps):",
+      minimumReleaseAge: "7 days",
+    },
   ],
 }

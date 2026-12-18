@@ -35,7 +35,7 @@ repos:
     hooks:
       - id: test
         name: Run tests
-        entry: uv run python scripts/run_tests.py --unit --quiet
+        entry: uv run --extra test python scripts/run_tests.py --unit
         language: system
         pass_filenames: false
         always_run: true

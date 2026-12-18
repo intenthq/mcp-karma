@@ -3,16 +3,16 @@
 FROM python:3.14-slim as builder
 
 # Install uv for fast dependency management
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /usr/local/bin/
+COPY --from=ghcr.io/astral-sh/uv:0.13.6 /uv /uvx /usr/local/bin/
 
 # Set working directory
 WORKDIR /app
 
 # Copy dependency files
-COPY pyproject.toml ./
+COPY pyproject.toml uv.lock ./
 
-# Install dependencies to virtual environment (without frozen lock)
-RUN uv sync --no-dev --no-install-project
+# Install the locked dependencies into a virtual environment
+RUN uv sync --locked --no-dev --no-install-project
 
 # Stage 2: Runtime environment
 FROM python:3.14-slim as runtime
