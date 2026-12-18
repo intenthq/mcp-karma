@@ -69,9 +69,6 @@ values-temp-*.yaml
 .secrets
 .actrc
 
-# UV lock files (environment specific)
-uv.lock
-
 # Cache directories
 .mypy_cache/
 .pytest_cache/
